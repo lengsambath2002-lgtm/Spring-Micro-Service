@@ -24,24 +24,33 @@ Contents:
 
 | Item | State |
 | --- | --- |
-| Code | One empty Spring Boot app (`com.example.springmicroservice`), no web, no database |
-| Build | Gradle, Spring Boot 4.2.0, Java 17 |
-| Git | Done. Branch `main` is pushed to `github.com/lengsambath2002-lgtm/Spring-Micro-Service` |
+| Code | One empty Spring Boot app in package `com.lsb.springmicroservice`. No web, no database. **The modules are not created yet — you do that by hand, following the README** |
+| Build | Gradle 9.9.3, Spring Boot 4.2.0, Java 25 (Temurin 25.0.5.1 is installed). `./gradlew build` is green |
+| Section 8.0 | Part A (Java 25) done. Parts B–F are yours to do |
+| Step 5 — local infrastructure | Not done on `main` |
+| Ports | ShopApp uses 8090–8094 and 5441–5444, **not** 8080–8084 and 5432–5435. Another project on this Mac already uses 8080, 8081, 5433 and 3000 |
+| Git | Branch `main` on `github.com/lengsambath2002-lgtm/Spring-Micro-Service` |
+| Reference branch | `reference/auto-setup` holds a generated, tested version of section 8.0 B–E and Step 5 (7 modules + `compose.yaml`). Use it only to compare when you are stuck |
+| Step 1 — tools | Done: Docker 29.10.1 + Compose, `kubectl` 1.36.1, kind 0.33.0, Argo Rollouts plugin 1.10.2 |
+| Step 2 — design | Done: [context map](context-map.md) and [ADR 0001](adr/0001-service-boundaries.md) |
 | Services, databases, endpoints below | **Not built yet** — they are the target |
+
+**Decisions — checked on 2026-12-03 against Spring Initializr (start.spring.io)**
+
+| Decision | Recommendation | What the check showed |
+| --- | --- | --- |
+| Build tool | Keep **Gradle** | Less rework than converting to Maven |
+| Spring Boot | Stay on **4.2.0** | It is the Initializr default. Spring Cloud **2026.0.0** is the release that goes with Boot 4.2 (the course's 2025.1.x is for Boot 4.1) |
+| Java | **25** | Supported by Initializr and it is the course standard. JDK 25 must be installed — see section 8.0 |
+| Contract testing | **Open — decide before Step 22** | Initializr no longer lists Spring Cloud Contract. It lists a replacement called "Stubborn Contract", but only for Boot below 4.2. Options: check for a Boot 4.2 release of it, use Pact (the course names it as an alternative), or go down to Boot 4.1.3 |
+| Image registry | GitHub Container Registry (GHCR) | Simplest with the GitHub repo |
 
 **Next actions, in order**
 
-1. Install the local tools: Docker Desktop, kind (or minikube), `kubectl`, the Argo Rollouts kubectl plugin. *(rest of Step 1)*
-2. Make the 4 decisions:
-   - Gradle (recommended, less rework) or Maven (matches the course text).
-   - Spring Boot 4.2.0 or 4.1.2. First check which Spring Cloud release supports Boot 4.2; if none yet, use 4.1.2 like the course.
-   - Java 25 or stay on 17.
-   - Image registry. GitHub Container Registry (GHCR) is the simplest with your GitHub repo.
-3. Write the context map and the ADR in `docs/`. *(Step 2)*
-4. Turn the repo into a multi-project build with `shop-parent` and `shop-platform-starter`. *(Steps 3–4)*
-5. Write `compose.yaml` for the 4 databases and Kafka, then create the 5 service skeletons. *(Steps 5–6)*
-
-After that, follow section 8 from Step 7.
+1. Create the shared versions and the 7 modules by hand. *(section 8.0 B–F, also in the README)*
+2. Write `compose.yaml` for the 4 databases and Kafka. *(Step 5)*
+3. Fill the platform starter and finish the service config. *(Steps 4 and 6)*
+4. Follow section 8 from Step 7.
 
 ---
 
@@ -49,11 +58,11 @@ After that, follow section 8 from Step 7.
 
 | Service | Local port **(added)** | Job | Database | Calls / listens | Reached from outside? |
 | --- | --- | --- | --- | --- | --- |
-| api-gateway | 8080 | Single entry point: checks the token, routes, no business logic | — | Routes to order-service and inventory-service | Yes — the only public door |
-| order-service | 8081 | Create orders, list them, pay them | `orders` | Calls payment-service over HTTP. Publishes `OrderCompleted` through the outbox | Only through the gateway |
-| payment-service | 8082 | Charge an order | `payments` | — | No. Internal only, needs a service token |
-| inventory-service | 8083 | Keep stock, show stock by SKU | `inventory` | Listens to `OrderCompleted` | Only through the gateway |
-| notification-service | 8084 | Tell the customer the order is complete | `notifications` | Listens to `OrderCompleted` | No. Has no public API |
+| api-gateway | 8090 | Single entry point: checks the token, routes, no business logic | — | Routes to order-service and inventory-service | Yes — the only public door |
+| order-service | 8091 | Create orders, list them, pay them | `orders` | Calls payment-service over HTTP. Publishes `OrderCompleted` through the outbox | Only through the gateway |
+| payment-service | 8092 | Charge an order | `payments` | — | No. Internal only, needs a service token |
+| inventory-service | 8093 | Keep stock, show stock by SKU | `inventory` | Listens to `OrderCompleted` | Only through the gateway |
+| notification-service | 8094 | Tell the customer the order is complete | `notifications` | Listens to `OrderCompleted` | No. Has no public API |
 
 **Shared modules (not services)**
 
@@ -68,7 +77,7 @@ After that, follow section 8 from Step 7.
 | --- | --- | --- |
 | Kafka | 9092 | Events between services |
 | Keycloak | 8180 | Login, tokens (realm `shop`) |
-| Grafana LGTM | 3000 (UI), 4317 / 4318 (OTLP) | Logs, metrics, traces, alerts |
+| Grafana LGTM | 3100 (UI), 4317 / 4318 (OTLP) | Logs, metrics, traces, alerts |
 
 **Folder layout**
 
@@ -97,10 +106,10 @@ Rule (M6): **one database per service.** No service reads another service's tabl
 
 | Database | Owner service | Engine | Local port **(added)** | Local user **(added)** |
 | --- | --- | --- | --- | --- |
-| `orders` | order-service | PostgreSQL 17 | 5432 | `orders` |
-| `payments` | payment-service | PostgreSQL 17 | 5433 | `payments` |
-| `inventory` | inventory-service | PostgreSQL 17 | 5434 | `inventory` |
-| `notifications` | notification-service | PostgreSQL 17 | 5435 | `notifications` |
+| `orders` | order-service | PostgreSQL 17 | 5441 | `orders` |
+| `payments` | payment-service | PostgreSQL 17 | 5442 | `payments` |
+| `inventory` | inventory-service | PostgreSQL 17 | 5443 | `inventory` |
+| `notifications` | notification-service | PostgreSQL 17 | 5444 | `notifications` |
 
 Local passwords are throw-away values in the `local` profile only. In Kubernetes the URL comes from a ConfigMap and the user/password from a Secret that is never in Git (M3).
 
@@ -194,7 +203,7 @@ Local passwords are throw-away values in the `local` profile only. In Kubernetes
 
 ### 5.1 Public — through the gateway (course, Module 11 table)
 
-Base URL locally: `http://localhost:8080`. Every call needs `Authorization: Bearer <token>` and the `API-Version` header. Default version is `1.0`, so 2.0 endpoints must send the header.
+Base URL locally: `http://localhost:8090`. Every call needs `Authorization: Bearer <token>` and the `API-Version` header. Default version is `1.0`, so 2.0 endpoints must send the header.
 
 | Method | Path | Scope | API-Version | Goes to |
 | --- | --- | --- | --- | --- |
@@ -265,14 +274,14 @@ Every error body is a `ProblemDetail` with `type`, `title`, `status`, `detail`, 
 
 ### 7.1 Today (before any step)
 
-There is only the empty app. It starts and stops at once because it has no web server.
+There is only the single empty app. It builds, and when started it stops at once because it has no web server.
 
 | Goal | Command (from the project folder) |
 | --- | --- |
-| Build and run the tests | `./gradlew build` |
+| Build and run the test | `./gradlew build` |
 | Start the app | `./gradlew bootRun` |
 
-### 7.2 Local run (after Phase A; full flow after Phase B)
+### 7.2 Local run (after section 8.0 and Step 5; full flow after Phase B)
 
 Start things in this order.
 
@@ -292,7 +301,7 @@ Start things in this order.
 
 ### 7.3 Try the flow by hand
 
-Use curl, Postman or IntelliJ's HTTP client against `http://localhost:8080`.
+Use curl, Postman or IntelliJ's HTTP client against `http://localhost:8090`.
 
 | # | Call | Expect |
 | --- | --- | --- |
@@ -304,7 +313,7 @@ Use curl, Postman or IntelliJ's HTTP client against `http://localhost:8080`.
 | 6 | GET `/api/orders/{id}` once with `1.0`, once with `2.0` | Two different amount formats |
 | 7 | Same GET with bob's token | 404 |
 
-Open Grafana at `http://localhost:3000` → Explore → Tempo to see the trace (from Phase D on).
+Open Grafana at `http://localhost:3100` → Explore → Tempo to see the trace (from Phase D on).
 
 ### 7.4 Tests
 
@@ -323,7 +332,7 @@ Docker must be running: the integration tests start their own PostgreSQL and Kaf
 | Smoke test it | Run the image, wait until `/actuator/health/readiness` is UP |
 | Local cluster | Create a kind (or minikube) cluster, load or pull the images |
 | Deploy | Apply the `deploy/` folder with `kubectl apply` |
-| Reach the gateway | Port-forward the gateway service to localhost 8080 |
+| Reach the gateway | Port-forward the gateway service to localhost 8090 |
 | Canary | Watch and abort with the Argo Rollouts kubectl plugin |
 
 ---
@@ -332,20 +341,84 @@ Docker must be running: the integration tests start their own PostgreSQL and Kaf
 
 Each step: **Do** → **Why** → **Check**.
 
+### 8.0 Set up the project from scratch (do this before Step 3)
+
+This is the exact order to go from today's single empty app to seven buildable modules. Dependency names below were checked against Spring Initializr for Boot 4.2.0.
+
+**A. Fix Java first**
+
+1. Install JDK 25. Easiest: IntelliJ → File → Project Structure → SDKs → **+** → Download JDK → version 25 (Eclipse Temurin). It lands in `~/Library/Java/JavaVirtualMachines`, where Gradle finds it by itself.
+2. Change the Java toolchain version of the project from 17 to 25.
+3. **Check:** `./gradlew build` ends with BUILD SUCCESSFUL.
+
+**B. Shared versions — one place for all modules**
+
+| Thing | Value |
+| --- | --- |
+| Spring Boot plugin | 4.2.0 |
+| Dependency-management plugin | 1.1.7 |
+| Spring Cloud BOM | 2026.0.0 |
+| Java toolchain | 25 |
+| Group | `com.lsb` |
+| Base package | `com.lsb.shop.<service>` — for example `com.lsb.shop.order` |
+| Where they live | `gradle.properties` (the three version numbers), `platform/shop-parent` (imports the Spring Boot and Spring Cloud BOMs), root `build.gradle` (what every module shares) |
+
+**C. Create the modules in this order**
+
+For each one: create the folder, register it in the root settings file, give it its build file, build, then go to the next. The easy way to create a service is IntelliJ → New → Module → Spring Boot (Gradle - Groovy), pick the starters from the table, then delete the wrapper and settings files the wizard adds inside the module — the root already has them.
+
+| # | Module | Kind | What it needs |
+| --- | --- | --- | --- |
+| 1 | `platform/shop-parent` | Versions only | The values of table B. No source code |
+| 2 | `platform/shop-platform-starter` | Library (not runnable) | Starters now: webmvc, validation, actuator. **Added later:** opentelemetry (Step 29) and security-oauth2-resource-server (Step 25) — adding them now would make every service demand a token and a trace collector before those exist |
+| 3 | `payment-service` | App, port 8092 | Platform starter + data-jpa, flyway, `flyway-database-postgresql`, PostgreSQL driver |
+| 4 | `inventory-service` | App, port 8093 | Same as payment + kafka |
+| 5 | `notification-service` | App, port 8094 | Same as inventory |
+| 6 | `order-service` | App, port 8091 | Same as inventory + Spring Cloud circuit breaker Resilience4j, configuration processor. **Added later:** security-oauth2-client (Step 27) |
+| 7 | `api-gateway` | App, port 8090 | Platform starter + Spring Cloud Gateway **Server Web MVC** starter |
+
+Test dependencies for every app: the matching `-test` starters (webmvc-test, data-jpa-test, kafka-test; the security test starter from Step 25), `spring-boot-testcontainers`, and the Testcontainers modules for JUnit, PostgreSQL and Kafka.
+
+Naming to watch on Boot 4.2: the resource-server starter is `spring-boot-starter-security-oauth2-resource-server`. The course text uses the shorter name `spring-boot-starter-oauth2-resource-server`.
+
+**D. In every app module**
+
+1. One main class in the base package of that service.
+2. `application.yml` (delete `application.properties`): application name = module name, the port, and a `local` profile.
+3. Empty packages `api`, `application`, `domain`, `infrastructure`, `config`.
+4. A folder for Flyway migrations (services with a database).
+
+**E. Clean up the old app**
+
+1. Move the existing main class and its test into `order-service` and rename them.
+2. Delete the root `src/` folder.
+3. The root project now only groups the modules; it produces no jar itself.
+
+**F. Check the whole setup**
+
+| Check | Expected |
+| --- | --- |
+| `./gradlew build` | BUILD SUCCESSFUL for all 7 modules |
+| `./gradlew projects` | Lists the 7 modules |
+| `docker compose up -d`, then start each service with the `local` profile | Each one starts and `/actuator/health` answers UP on its port |
+| Start a service with no profile and no environment variables | It refuses to start and names the missing value |
+
+Then commit. Steps 3–6 below explain the *why* of each part.
+
 ### Phase A — Days 1–3: Platform, services, gateway, versioning
 
-**Step 1 — Prepare the workspace** *(Git part is done)*
-- **Do:** Install Docker, kind or minikube, `kubectl`, the Argo Rollouts plugin.
+**Step 1 — Prepare the workspace** ✅ *done*
+- **Do:** Initialise Git. Install Docker, kind or minikube, `kubectl`, the Argo Rollouts plugin.
 - **Why:** Everything later needs containers and a cluster.
 - **Check:** Docker runs a test container; `kubectl` reaches a local cluster.
 
-**Step 2 — Context map and ADR (M1)**
+**Step 2 — Context map and ADR (M1)** ✅ *done — see [context-map.md](context-map.md) and [adr/0001-service-boundaries.md](adr/0001-service-boundaries.md)*
 - **Do:** In `docs/`, draw the context map: Ordering → Payments (HTTP, waits); Ordering → Inventory and Notification (event, no waiting). Write one ADR that answers for each service: clear owner? owns its data? deploys alone? can be supported? Say honestly that the course advice is "start with a modular monolith" and that this capstone splits on purpose to practise.
 - **Why:** Boundaries are the hardest thing to change later.
 - **Check:** For every arrow a reader can tell HTTP or event, and who owns each table.
 
 **Step 3 — `shop-parent`: versions in one place (M2)**
-- **Do:** Convert the root into a multi-project build. Put Boot, Spring Cloud and Java versions in one shared place. Then do the "Boot 4.1 → 4.2 — what can break" list: renamed forwarded-headers property (gateway), pinned Buildpacks builder, `RestClient` / `RestTestClient` instead of `RestTemplate`.
+- **Do:** Follow section 8.0 parts B and C. Convert the root into a multi-project build. Put Boot, Spring Cloud and Java versions in one shared place. Then do the "Boot 4.1 → 4.2 — what can break" list: renamed forwarded-headers property (gateway), pinned Buildpacks builder, `RestClient` / `RestTestClient` instead of `RestTemplate`.
 - **Why:** An upgrade becomes one line, not five.
 - **Check:** No service declares its own Spring version; the whole build is green.
 
@@ -382,7 +455,7 @@ Each step: **Do** → **Why** → **Check**.
 **Step 10 — api-gateway and OpenAPI (M4)**
 - **Do:** Spring Cloud Gateway (Server Web MVC) with two routes: `/api/orders/**` and `/api/inventory/**`. No business logic. Publish OpenAPI for order and inventory (check the springdoc version supports Boot 4).
 - **Why:** One entry point.
-- **Check:** All five public endpoints work on port 8080; payment-service is not reachable through it.
+- **Check:** All five public endpoints work on port 8090; payment-service is not reachable through it.
 
 ### Phase B — Days 4–6: Resilience, Outbox, Kafka
 
@@ -441,6 +514,7 @@ Each step: **Do** → **Why** → **Check**.
 - **Check:** Changing the v1 format breaks a test.
 
 **Step 22 — Contract tests order ↔ payment (M7)**
+- **Before you start:** choose the tool (see the decisions table in section 1). The course uses Spring Cloud Contract, which Spring Initializr does not offer for Boot 4.2.
 - **Do:** Write the pay contract in payment-service (producer) → generated tests + stub. In order-service (consumer), test the payment client against the stub.
 - **Why:** A changed field fails a test before merge.
 - **Check:** Rename a field in payment's answer → payment's build fails.
