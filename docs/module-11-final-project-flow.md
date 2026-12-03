@@ -1,267 +1,527 @@
-# Module 11 — Final Project (ShopApp): step-by-step flow for this project
+# Module 11 — Final Project (ShopApp): full guide for this project
 
 Source: *Spring Boot Microservices Playbook — Guidelines & Lessons Learned* (Notion, v6).
-This file is a to-do flow only. It has no code on purpose. Each step says **Do** (what to do), **Why** (the course reason) and **Check** (how you know it is done). The module label (M1…M10) shows where the code example lives in the course.
+This guide has no application code on purpose. It tells you **what to build**, **how to build it step by step**, **how to run it**, and **what to do next**. Labels M1…M10 show where the code example is in the course.
+
+Contents:
+1. Where you are now and what to do next
+2. Services
+3. Databases
+4. Schema (tables)
+5. Endpoints
+6. Events (Kafka)
+7. How to run
+8. How to do it — 40 steps in 6 phases
+9. Demo script, self-review, requirement map
+
+> Items marked **(course)** come straight from the course. Items marked **(added)** are not in the course text; the capstone needs them to work, so they are my proposal and you may change them.
 
 ---
 
-## 0. Where this project is today, and what must change
+## 1. Where you are now and what to do next
 
-| Today in this repo | Course standard | What to do |
-| --- | --- | --- |
-| One empty Spring Boot app (`com.example.springmicroservice`), only `spring-boot-starter` | 5 services + platform | Turn the repo into a multi-project build (Step 2) |
-| **Gradle** (Groovy) | Course examples use **Maven** (`shop-parent` POM, `./mvnw`) | Keep Gradle and map the ideas (table below). Switching to Maven is also fine, but decide once, now |
-| Spring Boot **4.2.0** | Baseline 4.1.x, "4.2 ready" | Stay on 4.2.0, but do the "Boot 4.1 → 4.2 — what can break" checklist from the *Upgrade Paths* section (Step 3) |
-| Java toolchain **17** | Java 25 (minimum 17) | Move to 25 if the JDK is installed. 17 still works |
-| `application.properties`, app name `spring micro service` (with spaces) | `application.yml`, one clear name per service | Each service gets its own `application.yml` and name (`order-service`, …) |
-| Not a Git repository | Image tag = Git SHA, secret scan, CI | Initialise Git first (Step 1) |
-| No Spring Cloud | Spring Cloud 2025.1.x BOM | Add the BOM. **Verify first which Spring Cloud release train supports Boot 4.2.** If none does yet, go down to Boot 4.1.2 like the course |
+**Now**
 
-**Maven → Gradle mapping (same idea, different tool)**
-
-| Course (Maven) | This project (Gradle) |
+| Item | State |
 | --- | --- |
-| `shop-parent` POM holds all versions | One shared place for versions: a platform (BOM) project or a convention plugin that every service applies |
-| `shop-platform-starter` module | A library subproject with the same name |
-| `./mvnw -pl order-service verify` | The `check` task of the `order-service` subproject |
-| `spring-boot:build-image` | The `bootBuildImage` task |
-| Contract stubs installed to the local Maven repo | Spring Cloud Contract Gradle plugin, stubs published to the local Maven repo |
+| Code | One empty Spring Boot app (`com.example.springmicroservice`), no web, no database |
+| Build | Gradle, Spring Boot 4.2.0, Java 17 |
+| Git | Done. Branch `main` is pushed to `github.com/lengsambath2002-lgtm/Spring-Micro-Service` |
+| Services, databases, endpoints below | **Not built yet** — they are the target |
 
-**Target shape of the repo**
+**Next actions, in order**
+
+1. Install the local tools: Docker Desktop, kind (or minikube), `kubectl`, the Argo Rollouts kubectl plugin. *(rest of Step 1)*
+2. Make the 4 decisions:
+   - Gradle (recommended, less rework) or Maven (matches the course text).
+   - Spring Boot 4.2.0 or 4.1.2. First check which Spring Cloud release supports Boot 4.2; if none yet, use 4.1.2 like the course.
+   - Java 25 or stay on 17.
+   - Image registry. GitHub Container Registry (GHCR) is the simplest with your GitHub repo.
+3. Write the context map and the ADR in `docs/`. *(Step 2)*
+4. Turn the repo into a multi-project build with `shop-parent` and `shop-platform-starter`. *(Steps 3–4)*
+5. Write `compose.yaml` for the 4 databases and Kafka, then create the 5 service skeletons. *(Steps 5–6)*
+
+After that, follow section 8 from Step 7.
+
+---
+
+## 2. Services
+
+| Service | Local port **(added)** | Job | Database | Calls / listens | Reached from outside? |
+| --- | --- | --- | --- | --- | --- |
+| api-gateway | 8080 | Single entry point: checks the token, routes, no business logic | — | Routes to order-service and inventory-service | Yes — the only public door |
+| order-service | 8081 | Create orders, list them, pay them | `orders` | Calls payment-service over HTTP. Publishes `OrderCompleted` through the outbox | Only through the gateway |
+| payment-service | 8082 | Charge an order | `payments` | — | No. Internal only, needs a service token |
+| inventory-service | 8083 | Keep stock, show stock by SKU | `inventory` | Listens to `OrderCompleted` | Only through the gateway |
+| notification-service | 8084 | Tell the customer the order is complete | `notifications` | Listens to `OrderCompleted` | No. Has no public API |
+
+**Shared modules (not services)**
+
+| Module | Job |
+| --- | --- |
+| `platform/shop-parent` | One place for all versions (Boot, Spring Cloud, Java) |
+| `platform/shop-platform-starter` | Shared error format (ProblemDetail + `traceId`), logging, tracing, Actuator and security defaults |
+
+**Supporting tools (run in Docker locally)** — ports are **(added)**
+
+| Tool | Port | Used for |
+| --- | --- | --- |
+| Kafka | 9092 | Events between services |
+| Keycloak | 8180 | Login, tokens (realm `shop`) |
+| Grafana LGTM | 3000 (UI), 4317 / 4318 (OTLP) | Logs, metrics, traces, alerts |
+
+**Folder layout**
 
 ```txt
 spring-micro-service/
- ├─ platform/
- │   ├─ shop-parent/             versions only (Boot, Spring Cloud, Java)
- │   └─ shop-platform-starter/   shared errors, logging, tracing, security defaults
+ ├─ platform/shop-parent/
+ ├─ platform/shop-platform-starter/
  ├─ api-gateway/
- ├─ order-service/               orders DB        → publishes OrderCompleted, calls payment
- ├─ payment-service/             payments DB
- ├─ inventory-service/           inventory DB     ← listens to OrderCompleted
- ├─ notification-service/        notifications DB ← listens to OrderCompleted
- ├─ compose.yaml                 local PostgreSQL ×4, Kafka, Keycloak, Grafana LGTM
- ├─ deploy/                      Kubernetes manifests + Argo Rollout
- ├─ docs/                        context map, ADRs, runbooks, this file
- └─ .github/workflows/           one pipeline per service
+ ├─ order-service/
+ ├─ payment-service/
+ ├─ inventory-service/
+ ├─ notification-service/
+ ├─ compose.yaml
+ ├─ deploy/            Kubernetes manifests + Argo Rollout
+ ├─ docs/              context map, ADRs, runbooks, this file
+ └─ .github/workflows/ one pipeline per service
 ```
 
----
-
-## Phase A — Days 1–3: Platform, services, gateway, versioning
-
-### Step 1 — Prepare the workspace
-- **Do:** Initialise Git and make the first commit. Check the `.gitignore` covers build output and local env files. Install Docker, a local Kubernetes (kind or minikube), `kubectl`, and the Argo Rollouts plugin. Confirm `docker compose` works.
-- **Why:** Golden rule 9 (no secrets in Git) and M10 (image tag = Git SHA) both need Git from day one.
-- **Check:** `git log` shows one commit; Docker runs a test container.
-
-### Step 2 — Write the context map and the ADR (M1)
-- **Do:** In `docs/`, draw the context map: Ordering → Payments (HTTP, waits), Ordering → Inventory and Notification (event `OrderCompleted`, no waiting). Write one ADR that answers, for each service, the 4 questions of "Before creating a new service": clear owner, owns its data, deploys alone, team can support it. Say honestly that the course advice is "start with a modular monolith", and that this capstone splits on purpose to practise the patterns.
-- **Why:** Boundaries are the hardest thing to change later. This is requirement 1 of Module 11.
-- **Check:** A reader can tell, for every arrow, whether it is HTTP or an event, and who owns each table.
-
-### Step 3 — Build the version platform (`shop-parent`) (M2)
-- **Do:** Convert the root into a multi-project build. Put Boot version, Spring Cloud BOM version and Java version in one place. Remove the root `src/` after its main class is moved into `order-service` (Step 6). Then walk through the 4.1 → 4.2 checklist: the forwarded-headers property was renamed (matters for the gateway), pin the Buildpacks builder, use `RestClient` / `RestTestClient` (not `RestTemplate`).
-- **Why:** "One BOM for all versions" — an upgrade is one line, not five.
-- **Check:** No service declares a Spring version of its own. A build of all subprojects is green.
-
-### Step 4 — Build `shop-platform-starter` (M2, M8, M9)
-- **Do:** Create the starter library with one auto-configuration, registered in the `AutoConfiguration.imports` file. Put inside it:
-  1. The shared error handler: every error is a `ProblemDetail` with a `traceId`; a shared `NotFoundException` maps to 404.
-  2. Observability dependencies (OpenTelemetry starter + Actuator) so every service gets them.
-  3. Shared default settings: JSON (ECS) logs, health probes on, Actuator exposes only `health` and `info`, graceful shutdown with a 30s phase timeout, `open-in-view` off.
-  4. Each bean is "conditional on missing bean" so a service can override it.
-- **Why:** Shared behaviour lives in one place — no copy-paste between services.
-- **Check:** A service that only adds the starter returns a ProblemDetail with `traceId` on a 404, with zero error-handling code of its own.
-
-### Step 5 — Local infrastructure with Docker Compose (M3, M6)
-- **Do:** Write `compose.yaml` with one PostgreSQL database per service (orders, payments, inventory, notifications) and one Kafka broker. Keycloak and Grafana LGTM are added in Phase D. Use throw-away local passwords only.
-- **Why:** Database per service; tests and local runs use real PostgreSQL and Kafka, never H2.
-- **Check:** `docker compose up` starts everything; each database accepts a connection.
-
-### Step 6 — Create the five service skeletons (M2, M3)
-- **Do:** For each service: apply the shared versions, add the platform starter, add only the modular starters it needs (webmvc, data-jpa, flyway, kafka, …). Use the package layout `api / application / domain / infrastructure / config`. Mark packages `@NullMarked`. Use constructor injection only. Move the existing main class into `order-service` and rename it.
-  Then the config rules:
-  1. `application.yml` holds safe defaults; URLs, users and passwords come from environment variables.
-  2. A `local` profile holds the laptop values (localhost databases, localhost payment URL).
-  3. Group settings into typed, validated config records (for example the payment base URL and timeout).
-- **Why:** Same image in every environment — only config changes. A missing value must stop the app at startup with a clear message.
-- **Check:** With the `local` profile each service starts. Without any environment variables it refuses to start and names the missing value.
-
-### Step 7 — order-service: data and API v1 + v2 (M2, M4, M6)
-- **Do:**
-  1. Flyway migrations for `orders` and `order_items` (the Module 11 data model). JPA set to `validate`.
-  2. Request and response DTO records with validation. Never return an entity.
-  3. Turn on Spring Framework 7 API versioning by header `API-Version`, supported `1.0` and `2.0`, default `1.0`.
-  4. Build the endpoints of the Module 11 table: create order (2.0), list orders with paging (2.0), get one order (1.0 **and** 2.0 — v1 returns the amount as a number, v2 as value + currency), pay (2.0, built in Phase B).
-- **Why:** Old clients must keep working when the format changes (golden rule 6). Every list is paginated.
-- **Check:** The same URL answers both formats depending on the header; `API-Version: 3.0` gives 400; an empty SKU gives 400 as ProblemDetail.
-
-### Step 8 — payment-service and inventory-service basics (M4, M6)
-- **Do:**
-  1. payment-service: own database + migration, one internal endpoint to charge an order. It is **not** routed through the gateway. Add a config-driven "artificial delay" switch used only for the demo (Step 31).
-  2. inventory-service: own database + migration with a stock table and a few seed SKUs; endpoint to read stock by SKU (1.0).
-  3. notification-service: only the skeleton and its database for now.
-- **Why:** Each service owns its tables; nobody reads another service's tables.
-- **Check:** Each service answers its endpoint directly with seed data.
-
-### Step 9 — order-service calls payment-service (M4)
-- **Do:** Declare the payment HTTP Service Client as an interface in a `payment` client group. The base URL comes from config, not from code.
-- **Why:** HTTP Service Clients replace OpenFeign and `RestTemplate` in new code.
-- **Check:** A manual pay call reaches payment-service and returns PAID.
-
-### Step 10 — api-gateway and OpenAPI (M4)
-- **Do:** Add the Spring Cloud Gateway (Server Web MVC) starter. Two routes only: `/api/orders/**` → order-service, `/api/inventory/**` → inventory-service. No business logic in the gateway. Publish OpenAPI docs for order and inventory (check that the springdoc version supports Boot 4).
-- **Why:** One entry point for tokens, routing and rate limits.
-- **Check:** All five Module 11 endpoints work through the gateway port; payment-service is not reachable through it.
-
-**End of Phase A:** create order → read it in v1 and v2 → read stock, all through the gateway. Commit.
+Inside every service the packages are `api / application / domain / infrastructure / config` (M2).
 
 ---
 
-## Phase B — Days 4–6: Outbox, Kafka, resilience
+## 3. Databases
 
-### Step 11 — Timeouts on every hop (M5)
-- **Do:** Set connect and read timeouts on the payment client (1s / 2s). Make each hop shorter than its caller: gateway 5s → order 3s → payment 2s.
-- **Why:** Without a timeout, one slow service takes all threads of its caller (cascading failure).
-- **Check:** With the payment delay switch on, the pay call fails after about 2s instead of hanging.
+Rule (M6): **one database per service.** No service reads another service's tables. Each service changes its own schema only with Flyway migrations, and JPA is set to `validate`.
 
-### Step 12 — Circuit breaker with an honest fallback (M5)
-- **Do:** Add Resilience4j through the Spring Cloud circuit breaker starter. Configure a breaker named `payment` (window 20, 50% failure or slow-call rate, slow = 2s, open for 30s, 3 trial calls). The fallback returns "pending", never "paid", and the order moves to a pending-payment status.
-- **Why:** Fail fast instead of waiting on a dead service — and never tell the user something false.
-- **Check:** After enough slow calls the breaker opens and checkout answers "pending" instantly. Note for the demo: until the breaker opens each call still waits for the 2s timeout, so warm it up first.
+| Database | Owner service | Engine | Local port **(added)** | Local user **(added)** |
+| --- | --- | --- | --- | --- |
+| `orders` | order-service | PostgreSQL 17 | 5432 | `orders` |
+| `payments` | payment-service | PostgreSQL 17 | 5433 | `payments` |
+| `inventory` | inventory-service | PostgreSQL 17 | 5434 | `inventory` |
+| `notifications` | notification-service | PostgreSQL 17 | 5435 | `notifications` |
 
-### Step 13 — Idempotency-Key on pay (M5)
-- **Do:** The pay endpoint requires the `Idempotency-Key` header. Add a table that stores key + result (keep about 24h). The same key again returns the stored result and does not pay again. Pass the same key on to payment-service so it is also safe there.
-- **Why:** A retry or a double tap must never charge twice.
-- **Check:** Two pay calls with the same key → one payment row, same answer twice. A missing header → 400.
-
-### Step 14 — Retry, only where it is safe (M5)
-- **Do:** Enable Spring 7 resilient methods. Add retry (3 retries, backoff + jitter) and a concurrency limit on the payment call — allowed now because Step 13 made it idempotent. Retry in this one layer only, and never on 4xx.
-- **Why:** Golden rule 4.
-- **Check:** A short payment blip succeeds on retry, and there is still only one payment.
-
-### Step 15 — Finish pending payments
-- **Do:** Decide and build how a "pending" order ends: a small scheduled job retries the payment with the same idempotency key, then marks the order paid or failed. Record the decision in an ADR.
-- **Why:** The fallback promises "we will retry and notify you" — something must keep that promise.
-- **Check:** Turn the delay off → pending orders become paid without user action.
-
-### Step 16 — Transactional Outbox in order-service (M6)
-- **Do:**
-  1. New migration for `outbox_event` with an index on unpublished rows.
-  2. When payment completes: update the order **and** insert the outbox row in the same transaction.
-  3. A publisher runs every second: locks the next batch (skip locked), sends to topic `shop.orders.order-completed.v1`, waits for Kafka's confirmation, then marks the row published.
-  4. The event carries an event ID, the order ID, the lines (SKU + quantity) and the time.
-- **Why:** The order and the event are saved together, so the event is never lost even if Kafka is down.
-- **Check:** After a pay, an outbox row appears, then gets a published time, and the message is on the topic.
-
-### Step 17 — Idempotent consumers (M4, M6)
-- **Do:** In inventory-service: a `processed_event` table; the listener first records the event ID, skips if it already exists, then reduces stock — all in one transaction. Add a dead-letter topic for messages that keep failing. In notification-service: same pattern; "sending" can be a stored row or a log line.
-- **Why:** Kafka delivers at least once, so the same event can arrive twice.
-- **Check:** Send the same event twice by hand → stock goes down once.
-
-### Step 18 — Rehearse the Kafka-down case
-- **Do:** Stop Kafka, pay an order, start Kafka again.
-- **Check:** Pay still succeeds; when Kafka is back the outbox empties and stock updates exactly once (demo step 5).
-
-**End of Phase B:** create → pay → stock goes down, and it survives a slow payment and a Kafka stop. Commit.
+Local passwords are throw-away values in the `local` profile only. In Kubernetes the URL comes from a ConfigMap and the user/password from a Secret that is never in Git (M3).
 
 ---
 
-## Phase C — Days 7–8: Tests
+## 4. Schema (tables)
 
-### Step 19 — Unit and slice tests (M7)
-- **Do:** Unit-test the business rules (for example: a cancelled order cannot be paid and the payment client is never called; same idempotency key returns the stored result). Slice tests for controllers and repositories. Use the Boot 4 `-test` starters and `@MockitoBean`.
-- **Check:** Runs in under 5 minutes.
+### 4.1 `orders` database — order-service
 
-### Step 20 — Integration tests with real PostgreSQL and Kafka (M7)
-- **Do:** Replace the generated context-load test with Testcontainers tests using service connections. Cover: repository by customer, outbox row written in the same transaction as the order update, the inventory listener applying an event once.
+**`orders` (course)**
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| id | bigint, PK | Auto number |
+| customer_id | varchar(64), not null | Always the token subject (alice, bob). Never from the request |
+| status | varchar(20), not null | `CREATED` → `PAID`, or `PAYMENT_PENDING` → `PAID` / `PAYMENT_FAILED`; `CANCELLED` |
+| total | numeric(12,2), not null | Sum of the lines |
+| created_at | timestamptz, not null | Default now |
+
+**`order_items` (course)**
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| id | bigint, PK | |
+| order_id | bigint, FK → orders.id | |
+| sku | varchar | |
+| quantity | int | Must be > 0 |
+| unit_price | numeric(12,2) | **(added)** price at purchase time, needed to compute `total` |
+
+**`outbox_event` (course)**
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| id | uuid, PK | Also used as the event ID |
+| aggregate_id | varchar(64), not null | The order ID. Used as the Kafka key |
+| type | varchar(100), not null | `OrderCompleted` |
+| payload | jsonb, not null | The event body |
+| created_at | timestamptz, not null | |
+| published_at | timestamptz, null | Null = not sent yet. Index on unpublished rows |
+
+**`idempotency_key` (added — the course says "store key + result for about 24h" but gives no table)**
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| key | varchar, PK | Value of the `Idempotency-Key` header |
+| customer_id | varchar(64) | A key belongs to one customer |
+| response | jsonb | The stored pay result |
+| created_at | timestamptz | Delete rows older than 24h |
+
+**`sku_price` (added)** — `sku` PK, `price` numeric. A small seed table so the server decides the price, not the client. The course does not say where prices come from; this is the simplest safe choice.
+
+### 4.2 `payments` database — payment-service
+
+**`payments` (added — the course shows only the API contract)**
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| id | varchar or uuid, PK | Returned as `paymentId` |
+| order_id | bigint, not null | Just a number here — no foreign key across databases |
+| amount | numeric(12,2), not null | |
+| currency | varchar(3), not null | |
+| status | varchar(20), not null | `PAID`, `FAILED` |
+| idempotency_key | varchar, unique | Same key → same payment, no second charge |
+| created_at | timestamptz | |
+
+### 4.3 `inventory` database — inventory-service
+
+**`stock` (added)**
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| sku | varchar, PK | |
+| available | int, not null | Goes down when an order completes |
+| updated_at | timestamptz | |
+
+**`processed_event` (course)**
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| event_id | uuid, PK | Insert first; if it already exists, skip the event |
+| processed_at | timestamptz, not null | |
+
+### 4.4 `notifications` database — notification-service
+
+**`notification` (added)** — `id` PK, `order_id`, `customer_id`, `message`, `sent_at`.
+**`processed_event` (course pattern)** — same as in inventory.
+
+---
+
+## 5. Endpoints
+
+### 5.1 Public — through the gateway (course, Module 11 table)
+
+Base URL locally: `http://localhost:8080`. Every call needs `Authorization: Bearer <token>` and the `API-Version` header. Default version is `1.0`, so 2.0 endpoints must send the header.
+
+| Method | Path | Scope | API-Version | Goes to |
+| --- | --- | --- | --- | --- |
+| POST | `/api/orders` | `orders:write` | 2.0 | order-service |
+| GET | `/api/orders?page=0&size=20` | `orders:read` | 2.0 | order-service |
+| GET | `/api/orders/{id}` | `orders:read` | 1.0 and 2.0 | order-service |
+| POST | `/api/orders/{id}/pay` + header `Idempotency-Key` | `orders:write` | 2.0 | order-service |
+| GET | `/api/inventory/{sku}` | `inventory:read` | 1.0 | inventory-service |
+
+**What each one does**
+
+| Endpoint | Request | Success answer | Important rules |
+| --- | --- | --- | --- |
+| Create order | Lines: SKU + quantity | The new order with status `CREATED` | Empty SKU or quantity ≤ 0 → 400. Customer = token subject |
+| List orders | `page`, `size` | One page of **my** orders only | Always paginated |
+| Get order | — | v1.0: amount is a number. v2.0: amount is an object with value + currency | Not my order → 404 (not 403) |
+| Pay order | Header `Idempotency-Key` (one new value per tap on Pay) | `PAID`, or `PENDING` when payment is slow or down | Same key again → same stored answer, no second charge. Missing header → 400 |
+| Get stock | — | SKU + available quantity | |
+
+### 5.2 Internal — not routed by the gateway
+
+| Method | Path | Service | Caller | Auth |
+| --- | --- | --- | --- | --- |
+| POST | `/payments` (course) | payment-service | order-service only | Service token (client credentials) with scope `payments:write` |
+
+Request: order ID, amount, currency. Answer: payment ID + status `PAID`. This is the contract tested in Step 22.
+
+### 5.3 Operations — every service
+
+| Path | Use |
+| --- | --- |
+| `/actuator/health/liveness` | Kubernetes: is the process alive? Does not check the database |
+| `/actuator/health/readiness` | Kubernetes and the CI smoke test: ready for traffic? Checks the database |
+| `/actuator/info` | Build info |
+
+Nothing else from Actuator is exposed (M9).
+
+### 5.4 Error answers — same in every service
+
+| Status | When |
+| --- | --- |
+| 400 | Invalid body, unsupported `API-Version`, missing `Idempotency-Key` |
+| 401 | No token or invalid token |
+| 403 | Valid token but missing scope |
+| 404 | Not found, **or not the owner** (BOLA protection) |
+
+Every error body is a `ProblemDetail` with `type`, `title`, `status`, `detail`, `instance` and `traceId`.
+
+---
+
+## 6. Events (Kafka)
+
+| Item | Value |
+| --- | --- |
+| Topic (course) | `shop.orders.order-completed.v1` — naming: domain.aggregate.event.version |
+| Sent by | order-service, **only through the outbox** (never directly inside the transaction) |
+| Key | Order ID |
+| Body (course) | event ID, order ID, lines (SKU + quantity), time it happened |
+| Consumer group `inventory-service` | Reduces stock |
+| Consumer group `notification-service` | Records / sends a notification |
+| Delivery | At least once → consumers must be idempotent (check `processed_event`) |
+| Failures | Messages that keep failing go to a dead-letter topic |
+| Changes | Add fields only, never remove. A breaking change is a new topic `.v2` |
+
+---
+
+## 7. How to run
+
+### 7.1 Today (before any step)
+
+There is only the empty app. It starts and stops at once because it has no web server.
+
+| Goal | Command (from the project folder) |
+| --- | --- |
+| Build and run the tests | `./gradlew build` |
+| Start the app | `./gradlew bootRun` |
+
+### 7.2 Local run (after Phase A; full flow after Phase B)
+
+Start things in this order.
+
+| # | What | Command |
+| --- | --- | --- |
+| 1 | Databases, Kafka (later also Keycloak and Grafana) | `docker compose up -d` |
+| 2 | payment-service | `SPRING_PROFILES_ACTIVE=local ./gradlew :payment-service:bootRun` |
+| 3 | inventory-service | `SPRING_PROFILES_ACTIVE=local ./gradlew :inventory-service:bootRun` |
+| 4 | notification-service | `SPRING_PROFILES_ACTIVE=local ./gradlew :notification-service:bootRun` |
+| 5 | order-service | `SPRING_PROFILES_ACTIVE=local ./gradlew :order-service:bootRun` |
+| 6 | api-gateway | `SPRING_PROFILES_ACTIVE=local ./gradlew :api-gateway:bootRun` |
+
+- Use one terminal per service, or IntelliJ run configurations with the `local` profile.
+- Flyway creates the tables when each service starts.
+- Without the `local` profile and without environment variables a service must **refuse to start**. That is correct behaviour (M3).
+- Stop everything: Ctrl+C in each terminal, then `docker compose down` (add `-v` to also delete the data).
+
+### 7.3 Try the flow by hand
+
+Use curl, Postman or IntelliJ's HTTP client against `http://localhost:8080`.
+
+| # | Call | Expect |
+| --- | --- | --- |
+| 1 | Get a token for alice from Keycloak (realm `shop`, token URL under `http://localhost:8180/realms/shop`) — needed from Phase D on | A JWT with the scopes and audience `shop-api` |
+| 2 | GET `/api/inventory/{sku}` with `API-Version: 1.0` | Current stock |
+| 3 | POST `/api/orders` with `API-Version: 2.0` | Order `CREATED` |
+| 4 | POST `/api/orders/{id}/pay` with `API-Version: 2.0` and a new `Idempotency-Key` | `PAID` |
+| 5 | GET `/api/inventory/{sku}` again | Stock is lower |
+| 6 | GET `/api/orders/{id}` once with `1.0`, once with `2.0` | Two different amount formats |
+| 7 | Same GET with bob's token | 404 |
+
+Open Grafana at `http://localhost:3000` → Explore → Tempo to see the trace (from Phase D on).
+
+### 7.4 Tests
+
+| Goal | Command |
+| --- | --- |
+| All tests of all services | `./gradlew check` |
+| One service | `./gradlew :order-service:check` |
+
+Docker must be running: the integration tests start their own PostgreSQL and Kafka with Testcontainers.
+
+### 7.5 Image and Kubernetes (Phase E)
+
+| Goal | How |
+| --- | --- |
+| Build one image | `./gradlew :order-service:bootBuildImage` with the image name set to registry/shop/order-service:<short Git SHA> |
+| Smoke test it | Run the image, wait until `/actuator/health/readiness` is UP |
+| Local cluster | Create a kind (or minikube) cluster, load or pull the images |
+| Deploy | Apply the `deploy/` folder with `kubectl apply` |
+| Reach the gateway | Port-forward the gateway service to localhost 8080 |
+| Canary | Watch and abort with the Argo Rollouts kubectl plugin |
+
+---
+
+## 8. How to do it — 40 steps in 6 phases
+
+Each step: **Do** → **Why** → **Check**.
+
+### Phase A — Days 1–3: Platform, services, gateway, versioning
+
+**Step 1 — Prepare the workspace** *(Git part is done)*
+- **Do:** Install Docker, kind or minikube, `kubectl`, the Argo Rollouts plugin.
+- **Why:** Everything later needs containers and a cluster.
+- **Check:** Docker runs a test container; `kubectl` reaches a local cluster.
+
+**Step 2 — Context map and ADR (M1)**
+- **Do:** In `docs/`, draw the context map: Ordering → Payments (HTTP, waits); Ordering → Inventory and Notification (event, no waiting). Write one ADR that answers for each service: clear owner? owns its data? deploys alone? can be supported? Say honestly that the course advice is "start with a modular monolith" and that this capstone splits on purpose to practise.
+- **Why:** Boundaries are the hardest thing to change later.
+- **Check:** For every arrow a reader can tell HTTP or event, and who owns each table.
+
+**Step 3 — `shop-parent`: versions in one place (M2)**
+- **Do:** Convert the root into a multi-project build. Put Boot, Spring Cloud and Java versions in one shared place. Then do the "Boot 4.1 → 4.2 — what can break" list: renamed forwarded-headers property (gateway), pinned Buildpacks builder, `RestClient` / `RestTestClient` instead of `RestTemplate`.
+- **Why:** An upgrade becomes one line, not five.
+- **Check:** No service declares its own Spring version; the whole build is green.
+
+**Step 4 — `shop-platform-starter` (M2, M8, M9)**
+- **Do:** A library with one auto-configuration, registered in the `AutoConfiguration.imports` file. Put in it: the ProblemDetail error handler with `traceId`; a shared not-found exception → 404; OpenTelemetry + Actuator dependencies; default settings (JSON logs, probes on, only `health` and `info` exposed, graceful shutdown 30s, open-in-view off). Every bean can be overridden by a service.
+- **Why:** No copy-paste between services.
+- **Check:** A service with only the starter returns a ProblemDetail with `traceId` on 404.
+
+**Step 5 — `compose.yaml` (M3, M6)**
+- **Do:** Four PostgreSQL databases (section 3) and one Kafka broker. Keycloak and Grafana come in Phase D.
+- **Why:** Real PostgreSQL and Kafka everywhere, never H2.
+- **Check:** `docker compose up -d` starts all; each database accepts a connection.
+
+**Step 6 — Five service skeletons (M2, M3)**
+- **Do:** For each service: shared versions, the platform starter, only the starters it needs, the package layout, `@NullMarked` packages, constructor injection. Move the existing main class into order-service. Config: `application.yml` with safe defaults; URLs and passwords from environment variables; a `local` profile with laptop values; typed, validated config records. Give each service its port from section 2 and its own application name.
+- **Why:** One image for every environment; a missing value stops the app at startup.
+- **Check:** Each service starts with `local`; without env vars it refuses and names the missing value.
+
+**Step 7 — order-service data and API v1 + v2 (M2, M4, M6)**
+- **Do:** Flyway migrations for `orders`, `order_items`, `sku_price`. Request/response DTO records with validation; never return an entity. Turn on API versioning by header `API-Version` (supported 1.0 and 2.0, default 1.0). Build create, list (paged) and get (two versions).
+- **Why:** Old clients keep working when the format changes.
+- **Check:** Same URL, two formats by header; version 3.0 → 400; empty SKU → 400 ProblemDetail.
+
+**Step 8 — payment, inventory, notification basics (M4, M6)**
+- **Do:** payment-service: migration for `payments`, the internal charge endpoint, and a config switch "artificial delay" for the demo. inventory-service: migration for `stock` + seed SKUs, the read-stock endpoint. notification-service: skeleton + database.
+- **Why:** Each service owns its tables.
+- **Check:** Each service answers its endpoint directly.
+
+**Step 9 — order-service calls payment-service (M4)**
+- **Do:** Declare the payment HTTP Service Client as an interface in a `payment` group; base URL from config.
+- **Why:** HTTP Service Clients replace OpenFeign and `RestTemplate`.
+- **Check:** A pay call reaches payment-service and returns PAID.
+
+**Step 10 — api-gateway and OpenAPI (M4)**
+- **Do:** Spring Cloud Gateway (Server Web MVC) with two routes: `/api/orders/**` and `/api/inventory/**`. No business logic. Publish OpenAPI for order and inventory (check the springdoc version supports Boot 4).
+- **Why:** One entry point.
+- **Check:** All five public endpoints work on port 8080; payment-service is not reachable through it.
+
+### Phase B — Days 4–6: Resilience, Outbox, Kafka
+
+**Step 11 — Timeouts (M5)**
+- **Do:** Payment client: connect 1s, read 2s. Each hop shorter than its caller: gateway 5s → order 3s → payment 2s.
+- **Why:** No timeout = one slow service blocks all threads of its caller.
+- **Check:** With the delay switch on, pay fails after about 2s instead of hanging.
+
+**Step 12 — Circuit breaker (M5)**
+- **Do:** Resilience4j breaker named `payment`: window 20, 50% failure or slow rate, slow = 2s, open 30s, 3 trial calls. Fallback answers "pending", never "paid"; order status becomes `PAYMENT_PENDING`.
+- **Why:** Fail fast, and never tell the user something false.
+- **Check:** After enough slow calls the breaker opens and checkout answers "pending" at once. Until it opens, each call still waits 2s — warm it up before the demo.
+
+**Step 13 — Idempotency-Key (M5)**
+- **Do:** Pay requires the header. Store key + result in `idempotency_key`. Same key → stored result. Send the same key on to payment-service.
+- **Why:** A retry or double tap must never charge twice.
+- **Check:** Two calls, same key → one payment row, same answer. No header → 400.
+
+**Step 14 — Retry (M5)**
+- **Do:** Turn on Spring 7 resilient methods. Retry the payment call (3 retries, backoff + jitter) with a concurrency limit. Retry in this one layer only; never on 4xx.
+- **Why:** Retry only idempotent calls — Step 13 made it safe.
+- **Check:** A short payment blip succeeds on retry; still one payment.
+
+**Step 15 — Finish pending payments (added)**
+- **Do:** A small scheduled job retries pending orders with the same idempotency key, then marks them `PAID` or `PAYMENT_FAILED`. Record the decision in an ADR.
+- **Why:** The fallback promises "we will retry and notify you".
+- **Check:** Delay off → pending orders become paid without user action.
+
+**Step 16 — Transactional Outbox (M6)**
+- **Do:** Migration for `outbox_event`. On payment complete: update the order and insert the outbox row in one transaction. A publisher every second: lock the next batch (skip locked), send to the topic, wait for Kafka's confirmation, mark published.
+- **Why:** Order and event are saved together, so the event is never lost.
+- **Check:** After pay: an outbox row appears, then gets a published time; the message is on the topic.
+
+**Step 17 — Idempotent consumers (M4, M6)**
+- **Do:** inventory-service: `processed_event` table; record the event ID first, skip if it exists, then reduce stock — one transaction. Add a dead-letter topic. notification-service: same pattern, store a `notification` row.
+- **Why:** Kafka delivers at least once.
+- **Check:** The same event twice → stock goes down once.
+
+**Step 18 — Rehearse Kafka down**
+- **Do:** Stop Kafka, pay, start Kafka.
+- **Check:** Pay succeeds; when Kafka is back, stock updates exactly once.
+
+### Phase C — Days 7–8: Tests
+
+**Step 19 — Unit and slice tests (M7)**
+- **Do:** Business rules (a cancelled order cannot be paid and the payment client is never called; same key returns the stored result). Slice tests for controllers and repositories. Use the Boot 4 `-test` starters and `@MockitoBean`.
+- **Check:** Under 5 minutes.
+
+**Step 20 — Integration tests, real PostgreSQL and Kafka (M7)**
+- **Do:** Replace the generated context-load test with Testcontainers tests. Cover: orders by customer; outbox row in the same transaction as the order; inventory listener applies an event once.
 - **Why:** H2 hides PostgreSQL-only problems.
-- **Check:** Tests start their own containers; no local database is needed.
+- **Check:** Tests need no local database.
 
-### Step 21 — API version tests (M7)
-- **Do:** With `RestTestClient`, test get-order in 1.0 and 2.0 and the 400 for an unsupported version.
-- **Check:** Changing the v1 response shape breaks a test.
+**Step 21 — API version tests (M7)**
+- **Do:** With `RestTestClient`: get-order in 1.0 and 2.0; 400 for an unsupported version.
+- **Check:** Changing the v1 format breaks a test.
 
-### Step 22 — Contract tests order ↔ payment (M7)
-- **Do:** Write the pay contract in payment-service (producer); its generated tests must pass and it produces a stub. In order-service (consumer), test the payment client against that stub.
-- **Why:** If either side changes a field, a test fails before merge — this is what makes independent deploys safe.
-- **Check:** Rename a field in payment's response → payment's own build fails.
+**Step 22 — Contract tests order ↔ payment (M7)**
+- **Do:** Write the pay contract in payment-service (producer) → generated tests + stub. In order-service (consumer), test the payment client against the stub.
+- **Why:** A changed field fails a test before merge.
+- **Check:** Rename a field in payment's answer → payment's build fails.
 
-### Step 23 — Security tests 401 / 403 / 404 (M7, M9)
-- **Do:** These need the security rules of Step 25, so write them right after that step (or add the resource-server setup now and use mock JWTs). Cases: no token → 401; token without the scope → 403; alice reading bob's order → 404.
-- **Check:** All three cases are in every service that has protected endpoints.
+**Step 23 — Security tests 401 / 403 / 404 (M7, M9)**
+- **Do:** These need the rules from Step 25 — write them right after it, using mock JWTs. No token → 401; no scope → 403; alice reads bob's order → 404.
+- **Check:** All three cases exist for every protected endpoint.
 
----
+### Phase D — Days 9–10: Keycloak, observability, alerts
 
-## Phase D — Days 9–10: Keycloak, observability, alerts
+**Step 24 — Keycloak (M9)**
+- **Do:** Add Keycloak to `compose.yaml` on port 8180. Realm `shop`; users `alice` and `bob`; an app client for login; scopes `orders:read`, `orders:write`, `inventory:read`; audience `shop-api`; service client `order-service` with client credentials and scope `payments:write`. Export the realm for re-import.
+- **Check:** A token for alice shows the scopes and the audience.
 
-### Step 24 — Keycloak (M9)
-- **Do:** Add Keycloak to `compose.yaml`. Create realm `shop`; users `alice` and `bob`; an app client for login; scopes `orders:read`, `orders:write`, `inventory:read`; audience `shop-api`; a service client `order-service` with client-credentials and scope `payments:write`. Export the realm so it can be re-imported. Dev-only secrets; real ones never go to Git.
-- **Check:** You can get a token for alice and see the scopes and audience inside it.
+**Step 25 — Resource server everywhere (M9)**
+- **Do:** In the gateway and in every service: issuer + audience, scope per endpoint as in section 5, everything else authenticated, stateless. Common parts go in the platform starter.
+- **Why:** Zero trust — a service does not trust the gateway.
+- **Check:** Calling a service directly without a token → 401.
 
-### Step 25 — Resource server in the gateway and in every service (M9)
-- **Do:** Configure issuer and audience. Security rules per the Module 11 endpoint table (scope per endpoint), everything else authenticated (deny by default), stateless sessions. Put the common parts in the platform starter.
-- **Why:** Zero trust — the service validates the token again; it does not trust the gateway.
-- **Check:** Calling a service directly (not through the gateway) without a token still gives 401.
+**Step 26 — BOLA protection (M9)**
+- **Do:** Customer ID comes only from the token subject. Create, list, get and pay all query by owner. Not the owner → 404.
+- **Check:** Alice opens bob's order → 404. Then finish Step 23.
 
-### Step 26 — BOLA protection (M9)
-- **Do:** Take the customer ID from the token subject only — never from the URL or body. Create, list, get and pay all query by owner. Not the owner → 404.
-- **Check:** Alice opens bob's order → 404 (demo step 3). Then finish Step 23.
-
-### Step 27 — Service-to-service token (M9)
-- **Do:** order-service gets its own client-credentials token for the payment client; the client secret comes from an environment variable. payment-service requires scope `payments:write`.
+**Step 27 — Service token (M9)**
+- **Do:** order-service uses its own client-credentials token on the payment client; the secret comes from an environment variable. payment-service requires `payments:write`.
 - **Check:** A user token alone cannot call payment-service.
 
-### Step 28 — Lock down Actuator
-- **Do:** Confirm every service exposes only `health` and `info`.
-- **Check:** `/actuator/env` and `/actuator/heapdump` return 404.
+**Step 28 — Lock down Actuator (M9)**
+- **Check:** `/actuator/env` and `/actuator/heapdump` → 404 in every service.
 
-### Step 29 — Traces, logs, metrics (M8)
-- **Do:** Add Grafana LGTM to `compose.yaml`. In each service: set the application name, OTLP endpoint, sampling 100% locally (10% for prod), JSON logs with `traceId`, percentile histograms for HTTP server requests. Make sure the trace continues across the payment HTTP call and across Kafka into inventory.
+**Step 29 — Traces, logs, metrics (M8)**
+- **Do:** Add Grafana LGTM to `compose.yaml`. In each service: application name, OTLP endpoint, sampling 100% locally (10% in prod), JSON logs with `traceId`, percentile histograms for HTTP requests. Make the trace continue across the payment call and across Kafka.
 - **Why:** If you cannot trace one request end to end, you cannot run microservices.
-- **Check:** One pay shows a single trace: gateway → order → payment, then inventory. The `traceId` in an error response finds the logs.
+- **Check:** One pay = one trace: gateway → order → payment, then inventory.
 
-### Step 30 — Dashboard and 2 SLO alerts (M8)
-- **Do:** One dashboard with Rate, Errors, Duration per service. Two alerts on checkout: p95 latency > 500 ms for 10 min, and 5xx > 1% for 5 min. Write a short runbook for each: alert → dashboard → trace → logs.
-- **Check:** You can find the slow span in under 5 minutes.
+**Step 30 — Dashboard and 2 SLO alerts (M8)**
+- **Do:** A dashboard with Rate, Errors, Duration per service. Alerts on checkout: p95 > 500 ms for 10 min; 5xx > 1% for 5 min. A short runbook for each.
+- **Check:** You find the slow span in under 5 minutes.
 
-### Step 31 — Rehearse the slow-payment case
-- **Do:** Turn on the payment delay switch and send pay requests.
-- **Check:** Checkout answers "pending", the latency alert fires, other endpoints stay fast (demo step 4). For the demo you may shorten the alert window so it fires in time.
+**Step 31 — Rehearse slow payment**
+- **Do:** Delay switch on, send pay requests.
+- **Check:** "pending" answers, the latency alert fires, other endpoints stay fast.
 
----
+### Phase E — Days 11–12: Pipeline, Kubernetes, canary
 
-## Phase E — Days 11–12: Pipeline, Kubernetes, canary
+**Step 32 — Build the image once (M10, M3)**
+- **Do:** Buildpacks image per service. Tag = short Git SHA, never `latest`. Pinned builder. Non-root.
+- **Check:** The same image runs locally and in the cluster; only env vars differ.
 
-### Step 32 — Build the image once (M10, M3)
-- **Do:** Build each service image with Buildpacks. Tag = short Git SHA, never `latest`. Pin the builder version. Non-root.
-- **Check:** The same image runs locally with the `local` profile and in the cluster with prod-style env vars.
-
-### Step 33 — CI pipeline per service (M10, M3, M9)
-- **Do:** Push the repo to GitHub and choose a registry. One workflow per service, triggered by changes in that service or in `platform/`. Order: tests → build image → **smoke test the real image** (start it and wait for readiness = UP) → secret scan (gitleaks) → image scan (Trivy, fail on critical/high) → push. Decide what the `smoke` profile connects to so readiness can be UP in CI (for example a database started beside it in the job).
-- **Why:** Unit tests cannot see image problems such as a renamed property or a new builder — exactly the Boot 4.2 risk.
+**Step 33 — CI pipeline per service (M10, M3, M9)**
+- **Do:** One GitHub Actions workflow per service, triggered by changes in that service or `platform/`. Order: tests → build image → smoke test the real image (wait for readiness UP) → secret scan (gitleaks) → image scan (Trivy, fail on critical/high) → push. Decide what the `smoke` profile connects to so readiness can be UP in CI.
+- **Why:** Unit tests cannot see image problems (renamed property, new builder).
 - **Check:** An image that cannot start never reaches the registry.
 
-### Step 34 — Kubernetes manifests (M3, M8, M10)
-- **Do:** For each service: ConfigMap (non-secret env values), Secret (created outside Git), Deployment and Service. In the Deployment: readiness and liveness probes on the Actuator probe URLs (liveness must not check the database), memory request = limit, CPU request only, JVM max RAM 75%, pre-stop sleep 10s, termination grace period 45s. Run PostgreSQL, Kafka, Keycloak and LGTM in the cluster too.
-- **Check:** All pods Ready; the create → pay → stock flow works through the gateway inside the cluster.
+**Step 34 — Kubernetes manifests (M3, M8, M10)**
+- **Do:** Per service: ConfigMap, Secret (created outside Git), Deployment, Service. In the Deployment: readiness + liveness probes, memory request = limit, CPU request only, JVM max RAM 75%, pre-stop sleep 10s, grace period 45s. Run PostgreSQL, Kafka, Keycloak and LGTM in the cluster too.
+- **Check:** All pods Ready; create → pay → stock works through the gateway in the cluster.
 
-### Step 35 — Zero-error restart (M10)
+**Step 35 — Zero-error restart (M10)**
 - **Do:** Keep a small load running and restart the order-service pods.
-- **Check:** No failed requests (graceful shutdown + pre-stop + readiness).
+- **Check:** No failed requests.
 
-### Step 36 — Canary with Argo Rollouts (M10)
-- **Do:** Install Argo Rollouts. Change order-service from a Deployment to a Rollout: 10% → pause → 50% → pause → 100%. Without a traffic router the percentage is approximated by pod count, so either run enough replicas or add an ingress that Rollouts can control. Prepare a deliberately buggy image (for example one endpoint returns 500).
-- **Check:** Deploy the buggy tag → about 10% of calls fail → abort → all traffic is back on the old version (demo step 7).
+**Step 36 — Canary (M10)**
+- **Do:** Install Argo Rollouts. Make order-service a Rollout: 10% → pause → 50% → pause → 100%. Without a traffic router the percentage follows pod count, so run enough replicas or add an ingress Rollouts can control. Prepare a deliberately buggy image.
+- **Check:** Buggy tag → about 10% of calls fail → abort → all traffic back on the old version.
 
-### Step 37 — GitOps (stretch)
-- **Do:** If time allows, let Argo CD apply the `deploy/` folder so every change goes through Git.
+**Step 37 — GitOps (stretch)**
+- **Do:** Let Argo CD apply `deploy/` so every change goes through Git.
+
+### Phase F — Days 13–14: Demo and lessons
+
+**Step 38 — Rehearse the demo** (section 9).
+**Step 39 — Run the self-review checklist** (section 9) with evidence for each answer.
+**Step 40 — Close the loop:** add each problem you hit to the *Lessons Learned Log* in Notion; tick Module 11 in "My progress"; pick one topic from "What to learn next" (Spring Modulith event externalization follows naturally from the hand-written outbox).
 
 ---
 
-## Phase F — Days 13–14: Demo and lessons
+## 9. Demo script, self-review, requirement map
 
-### Step 38 — Rehearse the 15-minute demo script
+### Demo script (15 min, course)
+
 | # | Demo step | Built in |
 | --- | --- | --- |
 | 1 | Login as alice → create order → pay → stock goes down | Steps 7, 13, 16, 17, 24 |
@@ -272,18 +532,22 @@ spring-micro-service/
 | 6 | v1.0 and v2.0 clients call the same URL | Step 7 |
 | 7 | Buggy version → canary 10% → rollback | Step 36 |
 
-Prepare before the demo: tokens for alice and bob, one order owned by bob, seed stock, a warmed-up circuit breaker, the buggy image already pushed.
+Prepare before: tokens for alice and bob, one order owned by bob, seed stock, a warmed-up circuit breaker, the buggy image already pushed.
 
-### Step 39 — Run the self-review checklist
-Answer each question of Module 11 section 6 with evidence (a test name, a screenshot, or a command result):
-Design (no shared DB) · APIs (old version works, errors are ProblemDetail) · Resilience (slow payment still answers fast) · Data (no lost or duplicated effects) · Testing (integration + contract + 401/403/404 green) · Observability (slow span found in < 5 min) · Security (BOLA → 404, Actuator closed, scan green) · Delivery (restart with zero errors, canary rollback works).
+### Self-review checklist (course)
 
-### Step 40 — Close the loop
-- **Do:** Add every problem you hit to the *Lessons Learned Log* in Notion (one row each). Tick Module 11 in "My progress". Pick one topic from "What to learn next" (Spring Modulith event externalization is the natural follow-up to the hand-written outbox).
+| Area | Question |
+| --- | --- |
+| Design | Clear boundaries? No shared DB? |
+| APIs | Old version still works? Errors are ProblemDetail? |
+| Resilience | Slow payment → checkout still answers in < 2s? |
+| Data | No lost or duplicated effects? |
+| Testing | Integration + contract + 401/403/404 green? |
+| Observability | Find the slow span in under 5 minutes? |
+| Security | BOLA → 404? Actuator closed? Scan green? |
+| Delivery | Restart pods → zero errors? Canary rollback works? |
 
----
-
-## Requirement → step map (Module 11, section 1)
+### Requirement → step map (course, Module 11 section 1)
 
 | Requirement | Steps |
 | --- | --- |
@@ -291,16 +555,9 @@ Design (no shared DB) · APIs (old version works, errors are ProblemDetail) · R
 | All services use `shop-parent` + platform starter (M2) | 3, 4, 6 |
 | Same image every env · no secrets in Git (M3) | 1, 6, 32, 33, 34 |
 | API v1 + v2 · gateway · OpenAPI (M4) | 7, 10 |
-| Timeouts · circuit breaker · Idempotency-Key (M5) | 11, 12, 13, 14 |
+| Timeouts · circuit breaker · Idempotency-Key (M5) | 11–14 |
 | DB per service · Flyway · Outbox (M6) | 5, 7, 8, 16, 17 |
 | Integration + contract + security tests (M7) | 19–23 |
 | Traces · dashboards · 2 SLO alerts (M8) | 29, 30 |
 | JWT · BOLA → 404 · Actuator closed (M9) | 24–28 |
 | Pipeline · smoke test · canary (M10) | 32–36 |
-
-## Decisions to make before Step 3
-
-1. Keep Gradle (recommended, less rework) or convert to Maven to match the course text exactly.
-2. Boot 4.2.0 or 4.1.2 — depends on which Spring Cloud release train supports 4.2.
-3. Java 25 or stay on 17.
-4. Which Git host and image registry the pipeline will use.
